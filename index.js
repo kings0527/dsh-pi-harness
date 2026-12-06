@@ -24,6 +24,10 @@ export function apply(ctx, config = {}) {
       : DEFAULT_REFERENCE_BUDGET_TOKENS,
     checkpointEveryTurns: Number.isFinite(config.checkpointEveryTurns) ? config.checkpointEveryTurns : 12,
     retryBaseMs: Number.isFinite(config.retryBaseMs) ? Math.max(0, config.retryBaseMs) : 1000,
+    autoExtendGoalRounds: config.autoExtendGoalRounds !== false,
+    goalRoundHeadroom: config.goalRoundHeadroom,
+    goalRoundStep: config.goalRoundStep,
+    minDefaultGoalRounds: config.minDefaultGoalRounds,
   }
   const delivery = createReferenceDelivery(ctx, settings)
   const getProjectRoot = (exec) => delivery.rootFor(exec?.agent)

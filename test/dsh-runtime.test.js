@@ -236,3 +236,99 @@ test('installed DSH Session validates and restores tool-workflow/* inline panel 
   )
   assert.equal(restored.snapshotEvents().filter((e) => e.type.startsWith('tool-workflow/')).length, 6)
 })
+
+test('installed DSH GoalService + command-goal: rolling horizon prevents 256-round cliff and unlocks /goal resume', installed, async (t) => {
+  const { Context } = runtime('@deepseek-ai/cordis')
+  const { SessionStore } = runtime('@deepseek-ai/dsh-session')
+  const { SessionProjectionRegistry } = runtime('@deepseek-ai/dsh-session-projection')
+  const { GoalService } = runtime('@deepseek-ai/dsh-goal')
+  const Commands = runtime('@deepseek-ai/dsh-commands')
+  const commandGoal = runtime('@deepseek-ai/dsh-command-goal')
+
+  const f = fixture(t)
+  const ctx = new Context()
+  const agents = new Map()
+  ctx.provide('agents', {
+    get: (id) => agents.get(id),
+    list: () => [...agents.values()],
+  })
+  ctx.provide('tools', { register: () => () => {} })
+  ctx.provide('workingDirectory', { get: () => f.root, ensure: async () => f.root })
+  ctx.provide('systemPrompt', { section: () => () => {} })
+
+  const storePlugin = await ctx.plugin(SessionStore, {})
+  const projPlugin = await ctx.plugin(SessionProjectionRegistry, {})
+  const goalPlugin = await ctx.plugin(GoalService, { defaultMaxGoalRounds: 256 })
+  const cmdService = await ctx.plugin(Commands.default ?? Commands, {})
+  const cmdGoalPlugin = await ctx.plugin(commandGoal, {})
+
+  // Simulate an existing session that already hit DSH's 256-round block before bridge mounted
+  const blockedSession = ctx.sessions.create('blocked-goal-agent')
+  const blockedAgent = { id: 'blocked-goal-agent', session: blockedSession, status: 'idle', followup: () => {} }
+  agents.set(blockedAgent.id, blockedAgent)
+
+  const createdBlocked = ctx.goals.create(blockedAgent, { objective: 'long autonomous research', maxGoalRounds: 2 })
+  for (let r = 1; r <= 2; r++) {
+    blockedSession.append('user/message', {
+      id: `g-msg-${r}`, role: 'user', time: Date.now(),
+      content: [{ type: 'text', text: `round ${r}` }],
+      source: { kind: 'goal', goalId: createdBlocked.id, revision: createdBlocked.revision, round: r },
+    }, { surfaceOp: 'append' })
+  }
+  ctx.goals.block(blockedAgent, { id: createdBlocked.id, revision: createdBlocked.revision }, {
+    code: 'round-limit',
+    message: 'Goal reached its configured limit of 2 rounds.',
+  })
+
+  // Without bridge, `/goal resume` fails because roundsStarted (2) >= maxGoalRounds (2)
+  const failedResume = await ctx.commands.execute(blockedAgent, '/goal resume', [], new AbortController().signal)
+  assert.equal(failedResume.result.kind, 'error')
+
+  // Mount bridge: blocked round-limit goal keeps phase === 'blocked', but lifts maxGoalRounds so `/goal resume` works
+  const mountedBridge = await ctx.plugin(bridge, {
+    doctrine: false,
+    liveField: false,
+    goalRoundHeadroom: 2,
+    goalRoundStep: 64,
+    minDefaultGoalRounds: 4096,
+  })
+  t.after(async () => {
+    await mountedBridge.dispose()
+    await cmdGoalPlugin.dispose()
+    await cmdService.dispose()
+    await goalPlugin.dispose()
+    await projPlugin.dispose()
+    await storePlugin.dispose()
+  })
+  await new Promise(setImmediate)
+
+  assert.equal(ctx.goals.get(blockedAgent).phase, 'blocked', 'must not silently auto-start a blocked goal')
+  assert.equal(ctx.goals.get(blockedAgent).maxGoalRounds, 66, 'headroom lifted above roundsStarted')
+  const okResume = await ctx.commands.execute(blockedAgent, '/goal resume', [], new AbortController().signal)
+  assert.equal(okResume.result.kind, 'success')
+  assert.equal(ctx.goals.get(blockedAgent).phase, 'active')
+  assert.equal(ctx.goals.get(blockedAgent).activation, 'armed')
+
+  // Active running goal extends maxGoalRounds mid-turn on `step/end` before hitting the ceiling
+  const liveSession = ctx.sessions.create('live-goal-agent')
+  const liveAgent = { id: 'live-goal-agent', session: liveSession, status: 'running', followup: () => {} }
+  agents.set(liveAgent.id, liveAgent)
+
+  const defaultGoal = ctx.goals.create(liveAgent, { objective: 'default cap check' })
+  assert.equal(defaultGoal.maxGoalRounds, 4096, 'defaultMaxGoalRounds raised from 256 to 4096')
+  ctx.goals.clear(liveAgent, { id: defaultGoal.id, revision: defaultGoal.revision })
+
+  const tightGoal = ctx.goals.create(liveAgent, { objective: 'tight horizon check', maxGoalRounds: 3 })
+  liveSession.append('user/message', {
+    id: 'live-r1', role: 'user', time: Date.now(),
+    content: [{ type: 'text', text: 'round 1' }],
+    source: { kind: 'goal', goalId: tightGoal.id, revision: tightGoal.revision, round: 1 },
+  }, { surfaceOp: 'append' })
+  liveSession.append('step/end', { turn: 1, step: 0 })
+  await new Promise(setImmediate)
+
+  const extended = ctx.goals.get(liveAgent)
+  assert.equal(extended.phase, 'active')
+  assert.equal(extended.activation, 'armed')
+  assert.equal(extended.maxGoalRounds, 67, 'active goal extended mid-turn from 3 to 67')
+})

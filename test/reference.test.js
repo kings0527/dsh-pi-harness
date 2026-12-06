@@ -201,3 +201,36 @@ test('UTF-8 utility truncation still counts markers for explicit non-reference u
     assert.ok(!/[\uD800-\uDBFF]$/.test(clipped))
   }
 })
+
+test('large pinned goal and plans do not starve knowledge rows or cause infinite empty deltas', (t) => {
+  const f = fixture(t)
+  mkdirSync(join(f.root, 'knowledge'))
+  writeFileSync(
+    join(f.root, 'knowledge', 'index.md'),
+    Array.from({ length: 20 }, (_, i) => `kb-${i}.md | reusable finding ${i}`).join('\n'),
+  )
+  f.topic('pinned-plan', [{ content: 'P'.repeat(12000), kind: 'plan' }])
+  f.topic('unpinned-open', [{ content: 'UNPINNED_EVIDENCE_ROW' }])
+  const goal = { id: 'g1', revision: 1, phase: 'active', objective: '长目标说明'.repeat(800) }
+
+  const first = buildReference(f.root, { budgetTokens: 4096, goal })
+  const kbGroup = first.omitted.find((group) => group.key === 'knowledge-project')
+  assert.ok(kbGroup.shown > 0, 'project knowledge index must not be starved to 0 by pinned blocks')
+  assert.match(first.text, /kb-0\.md/)
+  assert.match(first.text, /UNPINNED_EVIDENCE_ROW/)
+  assert.equal(first.board['unpinned-open'], 1)
+  assert.equal(buildDelta(f.root, first, { budgetTokens: 4096, goal }), null)
+})
+
+test('unpinned board topic exceeding initial group slice upgrades via unused sibling budget and converges', (t) => {
+  const f = fixture(t)
+  // ~2400B topic row exceeds board's 43% slice of 4096B (~1480B) in Pass 1,
+  // but fits cleanly within the total 4096B envelope once unused archive/context budget is shared.
+  const notes = Array.from({ length: 18 }, (_, i) => ({ content: `evidence_item_${i}_` + 'e'.repeat(60), kind: 'evidence' }))
+  f.topic('mid-sized-open', notes, { goal: 'verify mid-sized unpinned topic receipt convergence' })
+  f.topic('closed-old', [{ content: 'archived note' }], { status: 'closed' })
+
+  const first = buildReference(f.root, { budgetTokens: 4096 })
+  assert.equal(first.board['mid-sized-open'], 18, 'topic upgrades from fallback to full row using unused sibling budget')
+  assert.equal(buildDelta(f.root, first, { budgetTokens: 4096 }), null, 'subsequent delta converges to null')
+})
