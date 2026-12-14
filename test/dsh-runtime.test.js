@@ -12,12 +12,86 @@ const anchor = process.env.DSH_INSTALL_ANCHOR
 const runtime = anchor ? createRequire(anchor) : null
 const installed = { skip: !runtime && 'set DSH_INSTALL_ANCHOR to run installed DSH contracts' }
 
+function loadSessionHelpers() {
+  const sessionPkg = runtime('@deepseek-ai/dsh-session')
+  if (typeof sessionPkg.Session?.create === 'function') {
+    const { SessionProjectionRegistry } = runtime('@deepseek-ai/dsh-session-projection')
+    return {
+      mountSessionServices: async () => async () => {},
+      async mountSessionStore(ctx) {
+        const storeFiber = await ctx.plugin(sessionPkg.SessionStore, {})
+        const projFiber = await ctx.plugin(SessionProjectionRegistry, {})
+        return async () => {
+          await projFiber.dispose()
+          await storeFiber.dispose()
+        }
+      },
+      createStoreSession: async (ctx, id) => ctx.sessions.create(id),
+      createSession: (id) => sessionPkg.Session.create(id),
+      restoreSession: (id, events, header, inheritedEventCount) =>
+        sessionPkg.Session.fromRestore(id, events, header, inheritedEventCount),
+    }
+  }
+  const { Context } = runtime('@deepseek-ai/cordis')
+  const { Session, SessionStore } = runtime('@deepseek-ai/dsh-session-store')
+  const { ArraySessionData, SessionDataService } = runtime('@deepseek-ai/dsh-session-data')
+  const { SessionProjectionRegistry } = runtime('@deepseek-ai/dsh-session-projection')
+  const { buildSessionHeader, checkSessionLog } = sessionPkg
+
+  class MemorySessionDataService extends SessionDataService {
+    createData(header) {
+      return new ArraySessionData(checkSessionLog(header.id, header, [], undefined, 'snapshot'), this)
+    }
+  }
+
+  const standaloneCtx = new Context()
+  const standaloneDataService = new MemorySessionDataService(standaloneCtx)
+
+  return {
+    async mountSessionServices(ctx) {
+      const dataFiber = await ctx.plugin(MemorySessionDataService)
+      const projFiber = await ctx.plugin(SessionProjectionRegistry)
+      return async () => {
+        await projFiber.dispose()
+        await dataFiber.dispose()
+      }
+    },
+    async mountSessionStore(ctx) {
+      const dataFiber = await ctx.plugin(MemorySessionDataService)
+      const projFiber = await ctx.plugin(SessionProjectionRegistry)
+      const storeFiber = await ctx.plugin(SessionStore, {})
+      return async () => {
+        await storeFiber.dispose()
+        await projFiber.dispose()
+        await dataFiber.dispose()
+      }
+    },
+    async createStoreSession(ctx, id) {
+      const data = await ctx.sessionData.create(id)
+      const session = ctx.sessions.prepare(data, { mode: 'create' })
+      await data.flush()
+      ctx.sessions.enter(session)
+      ctx.sessions.announce(session)
+      return session
+    },
+    createSession(id, service = standaloneDataService) {
+      const header = buildSessionHeader(id)
+      const log = checkSessionLog(id, header, [], undefined, 'snapshot')
+      return Session.fromData(new ArraySessionData(log, service), { mode: 'create' })
+    },
+    restoreSession(id, events, header, inheritedEventCount, service = standaloneDataService) {
+      const log = checkSessionLog(id, header, events, inheritedEventCount, 'snapshot')
+      return Session.fromData(new ArraySessionData(log, service), { mode: 'restore' })
+    },
+  }
+}
+
 test('installed DSH Session accepts reference messages and replayed compaction recovery', installed, async (t) => {
-  const { Session } = runtime('@deepseek-ai/dsh-session')
+  const { createSession, restoreSession } = loadSessionHelpers()
   const f = fixture(t)
   f.topic('work', [{ content: 'REAL_SESSION_PLAN', kind: 'plan' }])
   f.handoff()
-  let session = Session.create('bridge-contract')
+  let session = createSession('bridge-contract')
   const h = host(f.root, { session })
   bridge.apply(h.ctx, { doctrine: false })
   await h.step()
@@ -35,7 +109,7 @@ test('installed DSH Session accepts reference messages and replayed compaction r
   assert.match(messages.at(-1).content[0].text, /NEXT_ACTION/)
   // Construct the same canonical surface from the durable seed, then reload
   // the bridge. Recovered message IDs and ordering survive DSH's own fold.
-  session = Session.fromRestore('bridge-contract', session.snapshotEvents(), session.header, session.inheritedEventCount)
+  session = restoreSession('bridge-contract', session.snapshotEvents(), session.header, session.inheritedEventCount)
   const resumed = host(f.root, { session })
   bridge.apply(resumed.ctx, { doctrine: false })
   await resumed.step({ turn: 2 })
@@ -43,10 +117,10 @@ test('installed DSH Session accepts reference messages and replayed compaction r
 })
 
 test('installed Session upgrades a pending delta without losing its receipt or duplicating recovery', installed, async (t) => {
-  const { Session } = runtime('@deepseek-ai/dsh-session')
+  const { createSession } = loadSessionHelpers()
   const f = fixture(t)
   f.topic('work', [{ content: 'FROZEN_PLAN', kind: 'plan' }])
-  const session = Session.create('frozen-upgrade-contract')
+  const session = createSession('frozen-upgrade-contract')
   const h = host(f.root, { session })
   bridge.apply(h.ctx, { doctrine: false })
   await h.step()
@@ -72,7 +146,7 @@ test('installed Session upgrades a pending delta without losing its receipt or d
 
 test('installed Cordis keeps bridge mounted while optional goals appear and disappear', installed, async (t) => {
   const { Context } = runtime('@deepseek-ai/cordis')
-  const { Session } = runtime('@deepseek-ai/dsh-session')
+  const { createSession } = loadSessionHelpers()
   const f = fixture(t)
   f.topic('work', [{ content: 'PLAN', kind: 'plan' }])
   const ctx = new Context()
@@ -83,7 +157,7 @@ test('installed Cordis keeps bridge mounted while optional goals appear and disa
   const fiber = await mounted
   t.after(() => fiber.dispose())
   assert.equal(fiber.state, 2)
-  const agent = { id: 'cordis-contract', session: Session.create('cordis-contract') }
+  const agent = { id: 'cordis-contract', session: createSession('cordis-contract') }
   async function pre(turn) {
     return ctx.waterfall('agent/pre-step', { agent, turn, step: 0 }, async () => ({ kind: 'enter', messages: [] }))
   }
@@ -104,13 +178,15 @@ test('installed Cordis keeps bridge mounted while optional goals appear and disa
 test('installed prompt registry actually renders the autonomous Board and knowledge workflow', installed, async (t) => {
   const { Context } = runtime('@deepseek-ai/cordis')
   const { SystemPrompt, renderPrompt } = runtime('@deepseek-ai/dsh-system-prompt')
+  const { mountSessionServices } = loadSessionHelpers()
   const f = fixture(t)
   const ctx = new Context()
+  const disposeSessionServices = await mountSessionServices(ctx)
   ctx.provide('tools', { register: () => () => {} })
   ctx.provide('workingDirectory', { get: () => f.root, ensure: async () => f.root })
   const registry = await ctx.plugin(SystemPrompt, {})
   const mounted = await ctx.plugin(bridge, { injectReference: false })
-  t.after(async () => { await mounted.dispose(); await registry.dispose() })
+  t.after(async () => { await mounted.dispose(); await registry.dispose(); await disposeSessionServices() })
   const prompt = renderPrompt(await ctx.systemPrompt.assemble())
   assert.match(prompt, /Use Board and knowledge proactively/)
   assert.match(prompt, /post a `plan` before proceeding/)
@@ -123,9 +199,10 @@ test('installed Cordis + SystemPrompt + Commands mount bridge and /flux /field c
   const { Context } = runtime('@deepseek-ai/cordis')
   const { SystemPrompt, renderPrompt } = runtime('@deepseek-ai/dsh-system-prompt')
   const Commands = runtime('@deepseek-ai/dsh-commands')
-  const { Session } = runtime('@deepseek-ai/dsh-session')
+  const { mountSessionServices, createSession } = loadSessionHelpers()
   const f = fixture(t)
   const ctx = new Context()
+  const disposeSessionServices = await mountSessionServices(ctx)
   const registeredTools = new Set()
   ctx.provide('tools', {
     register: (def) => {
@@ -135,20 +212,23 @@ test('installed Cordis + SystemPrompt + Commands mount bridge and /flux /field c
   })
   ctx.provide('workingDirectory', { get: () => f.root, ensure: async () => f.root })
   const promptPlugin = await ctx.plugin(SystemPrompt, {})
-  const cmdService = await ctx.plugin(Commands.default ?? Commands, {})
+  // Mount bridge BEFORE commands arrives so commandsPlugin owns slash command registration
+  // and shares the same FieldRuntime through ctx[Context.root].
   const mountedBridge = await ctx.plugin(bridge, { injectReference: false })
+  const cmdService = await ctx.plugin(Commands.default ?? Commands, {})
   const mountedCmds = await ctx.plugin(commandsPlugin, {})
   t.after(async () => {
     await mountedCmds.dispose()
-    await mountedBridge.dispose()
     await cmdService.dispose()
+    await mountedBridge.dispose()
     await promptPlugin.dispose()
+    await disposeSessionServices()
   })
 
   for (const name of ['board', 'knowledge', 'handoff', 'field', 'flux']) {
     assert.ok(registeredTools.has(name), `expected tool "${name}" to be registered`)
   }
-  const agent = { id: 'real-dsh-agent', session: Session.create('real-dsh-agent') }
+  const agent = { id: 'real-dsh-agent', session: createSession('real-dsh-agent') }
   const cmdNames = ctx.commands.list(agent).map((c) => c.name)
   assert.ok(cmdNames.includes('flux'))
   assert.ok(cmdNames.includes('field'))
@@ -171,10 +251,25 @@ test('installed Cordis + SystemPrompt + Commands mount bridge and /flux /field c
   const livePrompt = renderPrompt(await ctx.systemPrompt.assemble({ agent }))
   assert.match(livePrompt, /Live Sideline Field \(contract-field\)/)
   assert.match(livePrompt, /DRIVE BY WORLD FEEDBACK/)
+
+  // Disposing and re-mounting on the same Cordis root re-registers hooks & commands cleanly.
+  await mountedCmds.dispose()
+  await mountedBridge.dispose()
+  assert.equal(ctx.commands.list(agent).some((c) => c.name === 'flux'), false)
+  const remountedBridge = await ctx.plugin(bridge, { injectReference: false })
+  const remountedCmds = await ctx.plugin(commandsPlugin, {})
+  t.after(async () => {
+    await remountedCmds.dispose()
+    await remountedBridge.dispose()
+  })
+  assert.equal(ctx.commands.list(agent).some((c) => c.name === 'flux'), true)
+  assert.equal(ctx.commands.list(agent).some((c) => c.name === 'field'), true)
+  const reloadedPrompt = renderPrompt(await ctx.systemPrompt.assemble({ agent }))
+  assert.match(reloadedPrompt, /Live Sideline Field \(contract-field\)/)
 })
 
 test('installed DSH Session validates and restores tool-workflow/* inline panel events emitted by flux run', installed, async (t) => {
-  const { Session } = runtime('@deepseek-ai/dsh-session')
+  const { createSession, restoreSession } = loadSessionHelpers()
   const f = fixture(t)
   const registeredTools = new Map()
   const mockSubagents = {
@@ -192,7 +287,7 @@ test('installed DSH Session validates and restores tool-workflow/* inline panel 
     },
   }
 
-  const h = host(f.root, { session: Session.create('flux-panel-contract') })
+  const h = host(f.root, { session: createSession('flux-panel-contract') })
   h.ctx.tools = {
     register: (def) => {
       registeredTools.set(def.name, def)
@@ -207,7 +302,7 @@ test('installed DSH Session validates and restores tool-workflow/* inline panel 
   const card = fluxDef.presentCall({ action: 'run', topic: 'panel-check', question: 'Verify inline status' })
   assert.match(card.title, /flux · panel-check/)
 
-  const parentSession = Session.create('flux-panel-parent')
+  const parentSession = createSession('flux-panel-parent')
   const parentAgent = { id: 'flux-panel-parent', session: parentSession }
   await fluxDef.execute(
     {
@@ -228,7 +323,7 @@ test('installed DSH Session validates and restores tool-workflow/* inline panel 
   assert.equal(wfEvents.at(-1).type, 'tool-workflow/run-end')
 
   // Restoring the real DSH Session from snapshot preserves all inline panel events cleanly
-  const restored = Session.fromRestore(
+  const restored = restoreSession(
     'flux-panel-parent',
     parentSession.snapshotEvents(),
     parentSession.header,
@@ -239,11 +334,10 @@ test('installed DSH Session validates and restores tool-workflow/* inline panel 
 
 test('installed DSH GoalService + command-goal: rolling horizon prevents 256-round cliff and unlocks /goal resume', installed, async (t) => {
   const { Context } = runtime('@deepseek-ai/cordis')
-  const { SessionStore } = runtime('@deepseek-ai/dsh-session')
-  const { SessionProjectionRegistry } = runtime('@deepseek-ai/dsh-session-projection')
   const { GoalService } = runtime('@deepseek-ai/dsh-goal')
   const Commands = runtime('@deepseek-ai/dsh-commands')
   const commandGoal = runtime('@deepseek-ai/dsh-command-goal')
+  const { mountSessionStore, createStoreSession } = loadSessionHelpers()
 
   const f = fixture(t)
   const ctx = new Context()
@@ -256,14 +350,13 @@ test('installed DSH GoalService + command-goal: rolling horizon prevents 256-rou
   ctx.provide('workingDirectory', { get: () => f.root, ensure: async () => f.root })
   ctx.provide('systemPrompt', { section: () => () => {} })
 
-  const storePlugin = await ctx.plugin(SessionStore, {})
-  const projPlugin = await ctx.plugin(SessionProjectionRegistry, {})
+  const disposeSessionStore = await mountSessionStore(ctx)
   const goalPlugin = await ctx.plugin(GoalService, { defaultMaxGoalRounds: 256 })
   const cmdService = await ctx.plugin(Commands.default ?? Commands, {})
   const cmdGoalPlugin = await ctx.plugin(commandGoal, {})
 
   // Simulate an existing session that already hit DSH's 256-round block before bridge mounted
-  const blockedSession = ctx.sessions.create('blocked-goal-agent')
+  const blockedSession = await createStoreSession(ctx, 'blocked-goal-agent')
   const blockedAgent = { id: 'blocked-goal-agent', session: blockedSession, status: 'idle', followup: () => {} }
   agents.set(blockedAgent.id, blockedAgent)
 
@@ -297,8 +390,7 @@ test('installed DSH GoalService + command-goal: rolling horizon prevents 256-rou
     await cmdGoalPlugin.dispose()
     await cmdService.dispose()
     await goalPlugin.dispose()
-    await projPlugin.dispose()
-    await storePlugin.dispose()
+    await disposeSessionStore()
   })
   await new Promise(setImmediate)
 
@@ -310,7 +402,7 @@ test('installed DSH GoalService + command-goal: rolling horizon prevents 256-rou
   assert.equal(ctx.goals.get(blockedAgent).activation, 'armed')
 
   // Active running goal extends maxGoalRounds mid-turn on `step/end` before hitting the ceiling
-  const liveSession = ctx.sessions.create('live-goal-agent')
+  const liveSession = await createStoreSession(ctx, 'live-goal-agent')
   const liveAgent = { id: 'live-goal-agent', session: liveSession, status: 'running', followup: () => {} }
   agents.set(liveAgent.id, liveAgent)
 
