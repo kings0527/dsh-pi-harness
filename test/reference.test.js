@@ -113,34 +113,62 @@ test('structured targets, verdicts, actor identity and unknowns remain visible',
   for (const marker of ['actor-exact', 'EXACT_VERDICT', 'targets', 'unresolved', 'material']) assert.ok(built.text.includes(marker), marker)
 })
 
-test('knowledge indexes page without clipping rows and invalidate when rewritten', (t) => {
+test('a knowledge index past the hard ceiling ends in one explicit marker and still invalidates when rewritten', (t) => {
   const f = fixture(t)
   mkdirSync(join(f.root, 'knowledge'))
   const path = join(f.root, 'knowledge', 'index.md')
   writeFileSync(path, Array.from({ length: 500 }, (_, i) => `row-${i}.md | description ${i} ` + 'd'.repeat(500)).join('\n'))
   const indexed = buildReference(f.root)
-  assert.match(indexed.text, /knowledge list scope=project offset=/)
-  assert.ok(indexed.text.includes('whole row(s) remain'), 'a 500-row index still pages')
+  assert.match(indexed.text, /Project knowledge index — 500 rows; read a source with knowledge read path=/)
+  assert.match(indexed.text, /- … \d+ more rows not inlined: this index exceeds the 64 KiB ceiling; continue with knowledge list scope=project offset=\d+\./)
+  assert.ok(!indexed.text.includes('row-499.md:'), 'rows past the ceiling are not inlined')
+  assert.ok(Buffer.byteLength(indexed.text, 'utf-8') < 70 * 1024, 'the whole message stays near the ceiling')
+  assert.match(indexed.text, /review it for stale, duplicate or overly verbose entries/, 'a large index carries the size notice')
   writeFileSync(path, Array.from({ length: 180 }, (_, i) => `Free form line ${i}`).join('\n'))
   const free = buildDelta(f.root, indexed)
-  assert.match(free.text, /Project knowledge index/)
+  assert.match(free.text, /Project knowledge index — 180 rows/)
+  assert.match(free.text, /- index\.md \(L1\) \[changed\]: Free form line 0/)
+  assert.match(free.text, /- removed: 500 index rows \(row-0\.md, row-1\.md, row-2\.md, row-3\.md, row-4\.md, …\)/, 'a rewritten index names its retired rows once')
   assert.equal(buildDelta(f.root, free), null)
 })
 
-test('knowledge rows spend the budget an empty Board leaves unused', (t) => {
+test('the knowledge index is delivered complete whatever the Board leaves of the budget', (t) => {
   const f = fixture(t)
   mkdirSync(join(f.root, 'knowledge'))
   writeFileSync(
     join(f.root, 'knowledge', 'index.md'),
     Array.from({ length: 30 }, (_, i) => `kb-${String(i).padStart(2, '0')}.md | reusable finding ${i}`).join('\n'),
   )
+  // Open topics big enough to use the whole Board budget.
+  for (let i = 0; i < 6; i++) f.topic(`t${i}`, [{ content: 'NOTE_' + 'x'.repeat(200) }], { goal: 'G'.repeat(600) })
   const built = buildReference(f.root, { budgetTokens: 4096 })
-  const group = built.omitted.find((candidate) => candidate.key === 'knowledge-project')
-  // Each row is ~120 units, so the 4096-unit envelope has room for all 30 once
-  // the unused Board/archive/context allocations flow back in pass 2.
-  assert.ok(group.shown >= 20, `knowledge rows should use the leftover budget (shown ${group.shown} of ${group.total})`)
-  assert.ok(Buffer.byteLength(built.text, 'utf-8') <= 4096 + 700, 'and still stay inside the index envelope')
-  assert.equal(buildDelta(f.root, built), null)
+  for (let i = 0; i < 30; i++) assert.ok(built.text.includes(`kb-${String(i).padStart(2, '0')}.md: reusable finding ${i}`), `row ${i} is inlined`)
+  assert.equal(built.omitted.find((candidate) => candidate.key === 'knowledge-project').shown, 30)
+  assert.ok(/Board index rows fit a budget of 4096/.test(built.text))
+  // The Board rows still page in later deltas; the knowledge index does not repeat.
+  const next = buildDelta(f.root, built)
+  if (next) assert.ok(!next.text.includes('kb-00.md:'), 'an unchanged knowledge index is not repeated in a delta')
+})
+
+test('a periodic re-anchor refreshes recovery blocks without repeating an unchanged knowledge index', (t) => {
+  const f = fixture(t)
+  mkdirSync(join(f.root, 'knowledge'))
+  const path = join(f.root, 'knowledge', 'index.md')
+  writeFileSync(path, Array.from({ length: 5 }, (_, i) => `kb-${i}.md | reusable finding ${i}`).join('\n'))
+  f.topic('work', [{ content: 'OPEN_NOTE' }])
+  const first = buildReference(f.root)
+  assert.match(first.text, /kb-0\.md: reusable finding 0/)
+
+  const again = buildReference(f.root, { previous: first, reanchorOnly: true })
+  assert.ok(!again.text.includes('kb-0.md:'), 'the unchanged index is not repeated')
+  assert.match(again.text, /OPEN_NOTE/, 'the Board row is still re-anchored')
+  assert.match(again.text, /Archive/, 'and so is the archive pointer')
+
+  // A changed index is delivered complete again, not as a delta.
+  writeFileSync(path, [...Array.from({ length: 5 }, (_, i) => `kb-${i}.md | reusable finding ${i}`), 'kb-new.md | a late arrival'].join('\n'))
+  const after = buildReference(f.root, { previous: first, reanchorOnly: true })
+  assert.match(after.text, /kb-new\.md: a late arrival/)
+  assert.match(after.text, /kb-0\.md: reusable finding 0/)
 })
 
 test('a replaced topic and a new handoff are detected without new sequence numbers', (t) => {

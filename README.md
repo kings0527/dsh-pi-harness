@@ -241,7 +241,8 @@ after every bundle layer:
     injectReference: true       # false = tools + doctrine only, no per-turn injection
     doctrine: true              # false = no always-on prompt section
     checkpointEveryTurns: 12    # fallback re-anchor interval; 0 disables the timer only
-    referenceBudgetTokens: 4096 # conservative token-estimate units for the injected index message
+    referenceBudgetTokens: 4096 # conservative token-estimate units for the Board index rows
+    knowledgeIndexMaxBytes: 65536 # hard ceiling for the complete knowledge index (explicit marker beyond it)
     retryBaseMs: 1000           # transient failures back off, capped at 30 seconds
 ```
 
@@ -250,13 +251,24 @@ each model request. A checkpoint or delta removed by compaction triggers a fresh
 checkpoint, including on an overflow retry in the same step. The periodic timer
 remains a fallback for older hosts without a derived-surface API.
 
-Version 0.4.1 injects a compact, source-addressable index for Board history and
-knowledge, plus the active goal, latest active plan/fresh notes and handoff
-pointer needed to recover the task. The default `referenceBudgetTokens` is 4096;
-it budgets secondary index rows, including the XML wrapper, using one
-conservative estimate unit per UTF-8 byte. The configured value is clamped to a
-2048-unit minimum so index paging instructions can fit. It does not reserve space
+Each reference carries the active goal, latest active plan/fresh notes and
+handoff pointer needed to recover the task, a budgeted Board index, and the
+complete knowledge index. `referenceBudgetTokens` (default 4096, clamped to a
+2048-unit minimum) budgets only the Board index rows, including the XML wrapper,
+using one conservative estimate unit per UTF-8 byte; it does not reserve space
 for the rest of the conversation by itself.
+
+The knowledge index is navigation, not content (pi-harness ADR-0017), so it is
+delivered complete and never trimmed to that budget: a row is its source path and
+a one-line description, and the read command is stated once per scope. ADR-0012
+rejects a fixed byte cap on it, so the only bound is the hard ceiling
+`knowledgeIndexMaxBytes` (default 64 KiB), and past it the remaining rows become
+one explicit marker naming the exact `knowledge list` page (ADR-0030). Above
+24 KiB the index also carries a one-line notice asking for stale, duplicate or
+verbose entries to be reviewed. A periodic re-anchor repeats recovery blocks but
+not an unchanged index; a new session or a compaction opens with the complete
+index again. Before 0.5.0 the index shared the 4096-unit budget and a project
+with a large Board saw only one or two of its knowledge rows.
 
 Required recovery text (active goal, handoff pointer, changed topic row with its
 latest plan) is never dropped or replaced by a bare pointer, but each recovery
@@ -291,9 +303,10 @@ Open Board index (1 of 1 rows shown):
 - Board topic <id> is open for <goal>; it has <n> notes through #<n>, latest plan #<n>, and ...; read details with board read topic="<id>".
 Archive (1 of 1 rows shown):
 - <n> closed topics live under .pi-board/topics/archive/ (<id>.jsonl, <id>.summary.md, <id>.decisions.md). List them with board list status=closed; read one with board read topic="<id>".
-Project knowledge index (1 of 1 rows shown):
-- Knowledge project/<path>: <one-line description>; read the source with knowledge read path="<path>" scope="project".
-Reference budget: 4096 conservative token-estimate units (UTF-8 byte proxy); recovery blocks keep their head and tail, long notes render as one-line index rows, and complete source material stays on disk.
+Board index rows fit a budget of 4096 conservative token-estimate units (UTF-8 byte proxy); recovery blocks keep their head and tail, long notes render as one-line index rows, a knowledge index is always delivered complete, and source material stays on disk.
+Project knowledge index — 149 rows; read a source with knowledge read path="<path>" scope="project":
+- cve/2026-11-web-stack.md: <one-line description>
+- dsh/session-log.md (L12): <free-form index line>
 </data>
 </pi_harness_reference>
 ```
@@ -308,19 +321,24 @@ Reference budget: 4096 conservative token-estimate units (UTF-8 byte proxy); rec
   states how many there are, where they live and which two commands reach them;
   it repeats only when the count changes, and a topic closed during the session
   is announced once as no longer open.
-- Project, workspace, and global knowledge indexes are paged. Read selected
-  source files with `knowledge read`; root `KNOWLEDGE.md` can be read the same way.
-- Budget left unused by the goal and Board groups flows to knowledge rows in a
-  second pass, so a small Board does not cap the knowledge index at its first
-  slice. That pass is breadth before depth: rows not selected yet get the leftover
+- Project, workspace, and global knowledge indexes are delivered complete, one
+  row per entry (`<path>: <description>`), with the `knowledge read` command
+  stated once per scope. Past the hard ceiling the rest of an index is one
+  explicit marker with the page command; a delta lists changed and removed rows.
+  Read source files with `knowledge read`; root `KNOWLEDGE.md` can be read the
+  same way.
+- Budget left unused by the goal group flows to Board rows in a second pass.
+  That pass is breadth before depth: rows not selected yet get the leftover
   before any deferred pointer is expanded into its full row, so a checkpoint shows
-  every index and the expansions arrive in the deltas that follow. If the wrapped
-  message overshoots, the row that took leftover budget last gives it back first
-  and an expanded row falls back to its pointer; no group loses its first slice.
-- If a checkpoint cannot fit every row, it reports the exact remaining row count
-  and the next `offset` for `board list` or `knowledge list`. Index rows are never
-  cut mid-row; note bodies are not inlined at all, and a recovery block that is too
-  large keeps its head and tail with an explicit omission marker.
+  every open topic and the expansions arrive in the deltas that follow. If the
+  wrapped Board rows overshoot, the row that took leftover budget last gives it
+  back first and an expanded row falls back to its pointer; no group loses its
+  first slice.
+- If a checkpoint cannot fit every Board row, it reports the exact remaining row
+  count and the next `offset` for `board list`; a knowledge index past its hard
+  ceiling does the same for `knowledge list`. Index rows are never cut mid-row;
+  note bodies are not inlined at all, and a recovery block that is too large
+  keeps its head and tail with an explicit omission marker.
 - Delivery receipts advance only after the message is on the visible session
   surface. Only complete rendered rows advance a topic cursor; omitted or
   fallback rows remain fresh for a later delta, and every deferred row gets its
