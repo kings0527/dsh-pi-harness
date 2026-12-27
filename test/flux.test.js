@@ -224,9 +224,57 @@ test('Live Sideline Field middleware: zero cost unattached, scoped prompt + snap
   const earlyClose = await h.runTool(agentA, 'field', { action: 'close', field: 'dsh-hunt' })
   assert.match(earlyClose.content[0].text, /Cannot close field/)
 
-  // subagent/end detaches A and auto-releases held lock
-  h.emit('subagent/end', { childId: 'sess-a' })
+  // subagent/end detaches A and auto-releases held lock. The payload is the
+  // real DSH host shape: dsh-subagent emits `runInfo(activation)` + stopReason,
+  // so the child identity travels as `id` (there is no childId/sessionId key).
+  h.emit('subagent/end', {
+    runId: 'run-a',
+    provider: 'spawn',
+    parentSessionId: 'root',
+    id: 'sess-a',
+    local: true,
+    stopReason: 'completed',
+  })
   assert.equal(engine.listResources(f.root, 'dsh-hunt').length, 0)
+  // Read the presence record itself: "not listed as active" alone would also
+  // pass if the record had never been written.
+  const left = engine
+    .listPresences(f.root, 'dsh-hunt', { includeInactive: true })
+    .find((presence) => presence.actorId === 'sess-a')
+  assert.equal(left?.status, 'done')
+})
+
+test('field pulse/claim without joining: subagent/end still sweeps the presence and lock it left behind', async (t) => {
+  const f = fixture(t)
+  const h = fluxHost(f.root)
+  bridge.apply(h.ctx, { injectReference: false, doctrine: false })
+  const owner = { id: 'sess-owner', session: new SurfaceSession() }
+  // Never joins: every call passes field=<id> explicitly, so nothing attaches it.
+  const driveBy = { id: 'sess-drive', session: new SurfaceSession() }
+  await h.runTool(owner, 'field', { action: 'open', field: 'dsh-sweep', goal: 'sweep drive-by actors' })
+  const claim = await h.runTool(driveBy, 'field', {
+    action: 'claim',
+    field: 'dsh-sweep',
+    resource: 'account:billing',
+    purpose: 'final order probe',
+  })
+  assert.match(claim.content[0].text, /Claimed exclusive resource/)
+  await h.runTool(driveBy, 'field', { action: 'pulse', field: 'dsh-sweep', fact: 'lane closed, nothing left to probe' })
+
+  const presenceOf = () => engine.listPresences(f.root, 'dsh-sweep', { includeInactive: true }).find((p) => p.actorId === 'sess-drive')
+  assert.equal(presenceOf()?.status, 'active', 'the drive-by pulse wrote an active presence')
+  assert.equal(engine.listResources(f.root, 'dsh-sweep').length, 1, 'the drive-by claim holds a lock')
+
+  h.emit('subagent/end', {
+    runId: 'run-drive',
+    provider: 'spawn',
+    parentSessionId: 'root',
+    id: 'sess-drive',
+    local: true,
+    stopReason: 'completed',
+  })
+  assert.equal(presenceOf()?.status, 'done', 'an unattached actor is swept when it ends')
+  assert.equal(engine.listResources(f.root, 'dsh-sweep').length, 0, 'its lock is released when it ends')
 })
 
 test('flux tool: zero-config concurrent in-process tentacles + worktree isolation + breach wave + single-point Board digest', async (t) => {
