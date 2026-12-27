@@ -28,6 +28,9 @@ export function apply(ctx, config = {}) {
     goalRoundHeadroom: config.goalRoundHeadroom,
     goalRoundStep: config.goalRoundStep,
     minDefaultGoalRounds: config.minDefaultGoalRounds,
+    // An explicit [] keeps the admission gate off; anything that is not an array falls back to the default.
+    knowledgeGlobalDenyPrefixes: Array.isArray(config.knowledgeGlobalDenyPrefixes) ? config.knowledgeGlobalDenyPrefixes : undefined,
+    knowledgeIndexMaxBytes: Number.isFinite(config.knowledgeIndexMaxBytes) ? Math.max(1024, Math.floor(config.knowledgeIndexMaxBytes)) : undefined,
   }
   const delivery = createReferenceDelivery(ctx, settings)
   const getProjectRoot = (exec) => delivery.rootFor(exec?.agent)
@@ -64,6 +67,7 @@ export function apply(ctx, config = {}) {
       getProjectRoot,
       getActiveScopes: (exec) => exec?.agent ? [...delivery.stateFor(exec.agent).activeScopes] : [],
       pageBudgetTokens: settings.referenceBudgetTokens,
+      globalDenyPrefixes: settings.knowledgeGlobalDenyPrefixes,
     })
     ctx.effect(() => ctx.tools.register(definition))
   }

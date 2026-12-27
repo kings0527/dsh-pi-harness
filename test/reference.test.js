@@ -120,7 +120,7 @@ test('a knowledge index past the hard ceiling ends in one explicit marker and st
   writeFileSync(path, Array.from({ length: 500 }, (_, i) => `row-${i}.md | description ${i} ` + 'd'.repeat(500)).join('\n'))
   const indexed = buildReference(f.root)
   assert.match(indexed.text, /Project knowledge index — 500 rows; read a source with knowledge read path=/)
-  assert.match(indexed.text, /- … \d+ more rows not inlined: this index exceeds the 64 KiB ceiling; continue with knowledge list scope=project offset=\d+\./)
+  assert.match(indexed.text, /- … \d+ more rows not inlined: this index exceeds the 64 KiB ceiling; continue with knowledge list scope=project status=active offset=\d+\./)
   assert.ok(!indexed.text.includes('row-499.md:'), 'rows past the ceiling are not inlined')
   assert.ok(Buffer.byteLength(indexed.text, 'utf-8') < 70 * 1024, 'the whole message stays near the ceiling')
   assert.match(indexed.text, /review it for stale, duplicate or overly verbose entries/, 'a large index carries the size notice')

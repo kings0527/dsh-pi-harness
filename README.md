@@ -67,13 +67,44 @@ the verdict itself as a verified conclusion.
 
 ```
 catalog    one-sentence index across all tiers; offset?, limit? (default 40, max 100)
-search     query, scope?
+search     query, scope?                   # hits from retired rows and unindexed files are labelled
 read       path, scope?, offset?, limit? # default 200 lines; limit=0 explicitly reads all
 list       scope?, offset?, limit? (one-sentence index rows)
-add        path, content, source, description, scope?
+add        path, content, source, description, scope?, supersedes?   # supersedes: the active row this one replaces
+retire     path, reason?, note?, scope?   # reason: superseded | archived | deprecated
 conflict   path, content, source, scope?     # appends, never overwrites
-audit      dead index rows
+audit      dead index rows and unindexed files
 ```
+
+The knowledge layer owns its files (`lib/knowledge.js`): it reads and writes
+them itself and shares only the file format with pi-harness. `add` is the one
+durable surface the next session is guaranteed to see, so it is gated before
+anything is written. A name with a checkpoint suffix (round, cycle, deep,
+converged, verified, version, compact date or ISO date) is refused while the
+scope already holds an active row for the same topic; the refusal names the two
+ways out — `supersedes="<that row>"`, or a name that states the conclusion.
+Engagement folders (`engagements`, `targets`, `ctf`, `examples`, `cases`,
+`upstream-study`; `knowledgeGlobalDenyPrefixes`) are refused in the global
+layer. The first checkpoint name of a new topic and CVE numbers pass. It is a
+heuristic on names: it stops an unbounded series, it cannot tell a log from
+knowledge.
+
+`supersedes` writes the new entry first and retires the old row as
+`[SUPERSEDED]` in the same index write, then footnotes the old file with
+`Superseded by:`. `retire` tags the row `[ARCHIVED]`, `[SUPERSEDED]` or
+`[DEPRECATED]` and footnotes the file; a retired row leaves the automatic
+reference (the next delta announces it as removed, and one line per scope keeps
+saying how many retired rows exist) while `catalog`, `list`, `read` and
+`search` still show it. Entries are created exclusively: re-adding the path of a retired entry fails
+because the file exists. To bring a topic back, delete the file and add the
+same path again (its row loses the tag), or add a new name with `supersedes`
+pointing at the still-active row before that row is retired. `supersedes`
+names an active row; a retired one is refused.
+
+Writes are exclusive and the index is rewritten under a cooperative lock
+(`<knowledge>/index.md.lock`, the same hard-link lock Board topics use), so
+two DSH sessions cannot lose each other's rows. pi-harness takes no such lock:
+do not write the same knowledge directory from pi and DSH at the same time.
 
 `add` requires a `source`; the entry gets a trailing `来源: <source>` line and an
 `index.md` row. A hand-written `index.md` (no `path | description` rows) is
@@ -243,6 +274,7 @@ after every bundle layer:
     checkpointEveryTurns: 12    # fallback re-anchor interval; 0 disables the timer only
     referenceBudgetTokens: 4096 # conservative token-estimate units for the Board index rows
     knowledgeIndexMaxBytes: 65536 # hard ceiling for the complete knowledge index (explicit marker beyond it)
+    knowledgeGlobalDenyPrefixes: [engagements, targets, ctf, examples, cases, upstream-study] # refused as first path segment in scope=global
     retryBaseMs: 1000           # transient failures back off, capped at 30 seconds
 ```
 
@@ -359,7 +391,10 @@ Project knowledge index — 149 rows; read a source with knowledge read path="<p
 - The resident workflow tells the model to consult knowledge, plan substantive
   work on Board, record evidence, converge/close, and preserve reusable verified
   conclusions with `knowledge action=add`. The plugin discovers and delivers
-  context automatically; the model judges which tasks and conclusions merit writes.
+  context automatically. The model judges which conclusions merit a write; code
+  refuses checkpoint-style names for a topic that already has a row and
+  engagement folders in the global layer, and a retired row leaves the automatic
+  index.
 
 ## Compatibility contract
 
@@ -373,9 +408,15 @@ The plugin writes the exact formats pi-harness validates at read time:
   the `<!-- PI_BOARD_SUMMARY v1 totalNotes=N -->` witness.
 - Writer locks use the same `<topic>.jsonl.lock` JSON record and hard-link
   acquisition, so a pi process and a DSH process can share a project sequentially.
-- Knowledge entries end with `来源: <source>`; index rows stay `path | description`.
-- Scoped core knowledge operations use the same resolver as the DSH reader,
-  including WSL global roots. Unscoped core home resolution remains unchanged.
+- Knowledge entries end with `来源: <source>`; index rows stay `path | description`
+  (or a markdown table with the same columns), and a retired row is
+  `[SUPERSEDED|ARCHIVED|DEPRECATED] path | description`, the tag pi-harness
+  reads before the path. Knowledge reads and writes are self-contained in
+  `lib/knowledge.js`, which shares the file format with pi-harness and nothing
+  else; both sides un-retire a row when the same path is added again.
+- Scoped core knowledge operations still use the same resolver as the DSH
+  reader, including WSL global roots, so the parity test keeps proving the
+  shared root contract even though the tools no longer write through core.
 
 **Do not write the same topic from pi and DSH at the same time.** The lock
 prevents torn files, but there is no reason to race.
