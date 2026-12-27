@@ -519,3 +519,31 @@ test('commands.js sibling plugin registers /flux and /field sharing the same Fie
   assert.equal(left.kind, 'success')
   assert.equal(h.renderFieldSection(agent), '')
 })
+
+test('a closed field is never active whatever its final status; a running field with a breach still is', async (t) => {
+  const f = fixture(t)
+  const h = fluxHost(f.root)
+  bridge.apply(h.ctx, { injectReference: false, doctrine: false })
+  commandsPlugin.apply(h.ctx)
+  const resident = { id: 'resident', session: new SurfaceSession() }
+  const bystander = { id: 'bystander', session: new SurfaceSession() }
+
+  // The flux coordinator ends a breached run with status "breached" and a closedAt stamp.
+  await h.runTool(resident, 'field', { action: 'open', field: 'finished-run', goal: 'done long ago' })
+  await h.runTool(resident, 'field', { action: 'pulse', field: 'finished-run', kind: 'breach', fact: 'verified breakthrough' })
+  engine.closeField(f.root, 'finished-run', { status: 'breached' })
+  // A breach while the run is still going: status flips, but the field is not closed.
+  await h.runTool(bystander, 'field', { action: 'open', field: 'running-now', goal: 'peers still verifying' })
+  await h.runTool(bystander, 'field', { action: 'pulse', field: 'running-now', kind: 'breach', fact: 'breach, peers still verifying' })
+
+  const status = await h.runTool(bystander, 'flux', { action: 'status' })
+  assert.match(status.content[0].text, /Active fields: .*running-now \(breached\/shared\)/)
+  assert.doesNotMatch(status.content[0].text, /finished-run/)
+
+  const fieldStatus = await h.commands.get('field').handler({ agent: { id: 'detached', session: new SurfaceSession() }, rawInput: 'status' })
+  assert.match(fieldStatus.text, /running-now \[breached; shared\]/)
+  assert.doesNotMatch(fieldStatus.text, /finished-run/)
+
+  // An agent still attached to the closed field is no longer active on it.
+  assert.equal(h.renderFieldSection(resident), '')
+})

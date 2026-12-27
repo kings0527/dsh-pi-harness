@@ -314,8 +314,12 @@ Reference budget: 4096 conservative token-estimate units (UTF-8 byte proxy); rec
   large keeps its head and tail with an explicit omission marker.
 - Delivery receipts advance only after the message is on the visible session
   surface. Only complete rendered rows advance a topic cursor; omitted or
-  fallback rows remain fresh for a later delta. A proposal that never reached
-  the session surface does not advance the snapshot.
+  fallback rows remain fresh for a later delta, and every deferred row gets its
+  turn against the leftover budget. A row that cannot fit even with the whole
+  index budget to itself settles its topic in a delta: the pointer, which names
+  the goal, is delivered once and the topic stays quiet until its notes change
+  or a checkpoint re-offers it. A proposal that never reached the session
+  surface does not advance the snapshot.
 - Transient injection failures produce one degradation notice per failure
   episode, log `.pi-board/dsh-inject-error.txt` when possible, and retry with
   bounded backoff. A broken reference never takes a turn down.
