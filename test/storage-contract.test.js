@@ -82,3 +82,36 @@ test('verification errors never write a note; evidence and targeted claim verifi
   assert.match(receipt.text, /Posted #3/)
   assert.equal(engine.readTopicCore_(f.root, 'audit').topic.status, 'open')
 })
+
+test('close receipt names what the convergence rests on and only asks for evidence-backed distillation', async (t) => {
+  const f = fixture(t)
+  const tool = boardTool({ getProjectRoot: () => f.root })
+  const exec = { agent: { id: 'audit', session: {} } }
+  const post = (topic, args) => tool.execute({ action: 'post', topic, ...args }, exec)
+
+  await tool.execute({ action: 'open', topic: 'evidence-only', goal: 'g' }, exec)
+  await post('evidence-only', { kind: 'evidence', content: 'Observed X' })
+  await post('evidence-only', { kind: 'convergence', verdict: 'X holds', content: 'Converged on the evidence' })
+  const evidenceOnly = await tool.execute({ action: 'close', topic: 'evidence-only' }, exec)
+  assert.match(evidenceOnly.text, /\[basis=evidence-only: 0 material claims/)
+  assert.doesNotMatch(evidenceOnly.text, /distill the durable conclusions/)
+
+  await tool.execute({ action: 'open', topic: 'verified', goal: 'g' }, exec)
+  await post('verified', { kind: 'claim', content: 'C', material: true })
+  await post('verified', { kind: 'verification', targets: [{ topic: 'verified', seq: 1 }], content: 'V' })
+  await post('verified', { kind: 'convergence', verdict: 'C verified', content: 'Converged' })
+  const verified = await tool.execute({ action: 'close', topic: 'verified' }, exec)
+  assert.match(verified.text, /\[basis=verified-claims: 1 verified material claim/)
+  assert.match(verified.text, /distill the durable conclusions/)
+
+  await tool.execute({ action: 'open', topic: 'accepted', goal: 'g' }, exec)
+  await post('accepted', { kind: 'claim', content: 'C2', material: true })
+  await post('accepted', {
+    kind: 'convergence',
+    verdict: 'Accepted as unknown',
+    content: 'Converged with an open claim',
+    unresolved: [{ topic: 'accepted', seq: 1 }],
+  })
+  const accepted = await tool.execute({ action: 'close', topic: 'accepted' }, exec)
+  assert.match(accepted.text, /\[basis=accepted-unresolved-only: 0 verified material claims, 1 accepted/)
+})

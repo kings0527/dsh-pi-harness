@@ -50,10 +50,18 @@ list   status?, offset?, limit?    # paged index; defaults to 40 rows
 close  topic
 ```
 
-Notes are typed: `plan`, `claim`, `evidence`, `challenge`, `verification`,
-`decision`, `retraction`, `convergence`. `close` is the only hard gate — it
-refuses without a convergence verdict, with unverified `material` claims, or with
-challenges posted after the verdict.
+Notes are typed: `plan`, `declare`, `claim`, `evidence`, `challenge`,
+`verification`, `decision`, `retraction`, `convergence`. `targets` is optional for
+every kind and required for `verification`, `challenge` and `retraction`; a target
+must already exist when you post, so a claim can point at the evidence it derives
+from (`claim.targets → evidence`), never the reverse. `close` is the only hard
+gate — it refuses without a convergence verdict, with unverified `material`
+claims, or with an open challenge to one of its material claims. The receipt names
+what the convergence rests on: `basis=verified-claims`,
+`basis=accepted-unresolved-only` or `basis=evidence-only`. Only a verified
+convergence is followed by the plain "distill the durable conclusions" prompt; the
+others ask for facts backed by tool or artifact evidence and warn against entering
+the verdict itself as a verified conclusion.
 
 ### `knowledge`
 
@@ -296,6 +304,10 @@ Reference budget: 4096 conservative token-estimate units (UTF-8 byte proxy); rec
   with `board read`; the row names the exact command.
 - Project, workspace, and global knowledge indexes are paged. Read selected
   source files with `knowledge read`; root `KNOWLEDGE.md` can be read the same way.
+- Budget left unused by the Board, archive and goal groups flows to knowledge rows
+  in a second pass, so a small Board does not cap the knowledge index at its first
+  slice. Before 0.4.2 knowledge rows carried no row identity and that pass skipped
+  them.
 - If a checkpoint cannot fit every row, it reports the exact remaining row count
   and the next `offset` for `board list` or `knowledge list`. Index rows are never
   cut mid-row; note bodies are not inlined at all, and a recovery block that is too
