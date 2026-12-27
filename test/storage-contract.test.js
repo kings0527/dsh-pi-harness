@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { readFileSync, mkdirSync } from 'node:fs'
+import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import * as core from '../dist/core.js'
@@ -114,4 +114,15 @@ test('close receipt names what the convergence rests on and only asks for eviden
   })
   const accepted = await tool.execute({ action: 'close', topic: 'accepted' }, exec)
   assert.match(accepted.text, /\[basis=accepted-unresolved-only: 0 verified material claims, 1 accepted/)
+})
+
+test('a corrupted archive entry keeps its row in board list status=closed and stays out of status=open', async (t) => {
+  const f = fixture(t)
+  mkdirSync(join(f.root, '.pi-board', 'topics', 'archive'), { recursive: true })
+  writeFileSync(join(f.root, '.pi-board', 'topics', 'archive', 'broken.jsonl'), '#META#{"id":"broken","goal":"g","status":"closed","createdAt":1000}\nnot-json\n')
+  const tool = boardTool({ getProjectRoot: () => f.root })
+  const closed = await tool.execute({ action: 'list', status: 'closed' })
+  assert.match(closed.text, /- broken \[error, archived\]/)
+  const open = await tool.execute({ action: 'list', status: 'open' })
+  assert.doesNotMatch(open.text, /broken/)
 })

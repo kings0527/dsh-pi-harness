@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { digest } from '../lib/board.js'
+import { digest, listTopics } from '../lib/board.js'
 import { buildDelta, buildReference, boardSnapshot, HARD_MAX_REFERENCE_BYTES } from '../lib/reference.js'
 import { truncateBytes } from '../lib/util.js'
 import { fixture } from './fixtures.js'
@@ -161,15 +161,51 @@ test('unreadable topics degrade to an index warning without receipts or exceptio
   writeFileSync(path, '#META#{"id":"broken","goal":"recover later","status":"open","createdAt":1000}\nnot-json\n')
   const before = buildReference(f.root)
   assert.match(before.text, /Board topic broken is unreadable/)
-  assert.equal(before.board.broken, undefined)
-  const next = buildDelta(f.root, before)
-  assert.match(next.text, /Board topic broken is unreadable/)
-  assert.equal(next.board.broken, undefined)
++  // The warning itself is the delivery: it takes a receipt, so it is not repeated.
++  assert.equal(before.board.broken, 0)
+  // The warning is delivered once per state; an unchanged corrupted file must
+  // not produce a delta on every step.
+  assert.equal(buildDelta(f.root, before), null)
   mkdirSync(join(f.root, '.pi-board', 'topics', 'archive'), { recursive: true })
   writeFileSync(join(f.root, '.pi-board', 'topics', 'archive', 'old.jsonl'), '#META#{"id":"old","goal":"old","status":"closed","createdAt":1000}\nnot-json\n')
-  const archived = buildDelta(f.root, next)
-  assert.match(archived.text, /Board topic old is unreadable/)
-  assert.equal(archived.archived.old, undefined)
+  // A corrupted archive entry is not read for the reference: the archive
+  // pointer counts it, and the listing still shows it.
+  const archived = buildDelta(f.root, before)
+  assert.match(archived.text, /Archive \(1 of 1 rows shown\)/)
+  assert.match(archived.text, /- 1 closed topic lives under \.pi-board\/topics\/archive\//)
+  assert.ok(!/Board topic old/.test(archived.text))
+  assert.equal(buildDelta(f.root, archived), null)
+  assert.ok(listTopics(f.root).some((row) => row.id === 'old' && row.status === 'error' && row.archived === true))
+})
+
+/** Write a well-formed closed topic straight into the archive directory. */
+function archivedTopic(f, id, notes = 2) {
+  mkdirSync(join(f.root, '.pi-board', 'topics', 'archive'), { recursive: true })
+  const records = Array.from({ length: notes }, (_, i) => JSON.stringify({ seq: i + 1, author: 'test', timestamp: 1000 + i, content: `NOTE_${id}_${i}` }))
+  const meta = { id, goal: `Goal for ${id}`, status: 'closed', createdAt: 1000, closedAt: 2000, integrityVersion: 1, finalSeq: notes }
+  writeFileSync(join(f.root, '.pi-board', 'topics', 'archive', `${id}.jsonl`), [`#META#${JSON.stringify(meta)}`, ...records].join('\n') + '\n')
+}
+
+test('closed topics are one always-present pointer and are never re-delivered as rows', (t) => {
+  const f = fixture(t)
+  f.topic('work', [{ content: 'OPEN_NOTE' }])
+  for (const id of ['done-a', 'done-b', 'done-c']) archivedTopic(f, id)
+  const first = buildReference(f.root, { budgetTokens: 4096 })
+  assert.match(first.text, /Archive \(1 of 1 rows shown\):\n\n- 3 closed topics live under \.pi-board\/topics\/archive\//)
+  assert.match(first.text, /board list status=closed/)
+  assert.ok(!/Archived Board topic/.test(first.text), 'no closed topic is rendered as a row')
+  assert.equal(first.archiveCount, 3)
+  assert.equal(buildDelta(f.root, first, { budgetTokens: 4096 }), null, 'nothing about the archive is re-delivered')
+
+  // A topic closed during the session is announced once and the pointer's count follows.
+  const open = join(f.root, '.pi-board', 'topics', 'work.jsonl')
+  const body = readFileSync(open, 'utf-8').replace('"status":"open"', '"status":"closed"')
+  rmSync(open)
+  writeFileSync(join(f.root, '.pi-board', 'topics', 'archive', 'work.jsonl'), body)
+  const delta = buildDelta(f.root, first, { budgetTokens: 4096 })
+  assert.match(delta.text, /Board topic work is no longer open/)
+  assert.match(delta.text, /- 4 closed topics live under/)
+  assert.equal(buildDelta(f.root, delta, { budgetTokens: 4096 }), null)
 })
 
 test('withdrawn plans are not repinned; historical records keep their retraction metadata', (t) => {

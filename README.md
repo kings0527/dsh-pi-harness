@@ -289,6 +289,8 @@ service is absent or unavailable.
 Current DSH goal and a pointer to the latest handoff
 Open Board index (1 of 1 rows shown):
 - Board topic <id> is open for <goal>; it has <n> notes through #<n>, latest plan #<n>, and ...; read details with board read topic="<id>".
+Archive (1 of 1 rows shown):
+- <n> closed topics live under .pi-board/topics/archive/ (<id>.jsonl, <id>.summary.md, <id>.decisions.md). List them with board list status=closed; read one with board read topic="<id>".
 Project knowledge index (1 of 1 rows shown):
 - Knowledge project/<path>: <one-line description>; read the source with knowledge read path="<path>" scope="project".
 Reference budget: 4096 conservative token-estimate units (UTF-8 byte proxy); recovery blocks keep their head and tail, long notes render as one-line index rows, and complete source material stays on disk.
@@ -302,12 +304,19 @@ Reference budget: 4096 conservative token-estimate units (UTF-8 byte proxy); rec
   latest plan sequence, convergence state, the current active plan (up to 48 KiB,
   head and tail), and one index line per fresh note. Read the full note bodies
   with `board read`; the row names the exact command.
+- Closed topics are never delivered as rows. One always-present `Archive` line
+  states how many there are, where they live and which two commands reach them;
+  it repeats only when the count changes, and a topic closed during the session
+  is announced once as no longer open.
 - Project, workspace, and global knowledge indexes are paged. Read selected
   source files with `knowledge read`; root `KNOWLEDGE.md` can be read the same way.
-- Budget left unused by the Board, archive and goal groups flows to knowledge rows
-  in a second pass, so a small Board does not cap the knowledge index at its first
-  slice. Before 0.4.2 knowledge rows carried no row identity and that pass skipped
-  them.
+- Budget left unused by the goal and Board groups flows to knowledge rows in a
+  second pass, so a small Board does not cap the knowledge index at its first
+  slice. That pass is breadth before depth: rows not selected yet get the leftover
+  before any deferred pointer is expanded into its full row, so a checkpoint shows
+  every index and the expansions arrive in the deltas that follow. If the wrapped
+  message overshoots, the row that took leftover budget last gives it back first
+  and an expanded row falls back to its pointer; no group loses its first slice.
 - If a checkpoint cannot fit every row, it reports the exact remaining row count
   and the next `offset` for `board list` or `knowledge list`. Index rows are never
   cut mid-row; note bodies are not inlined at all, and a recovery block that is too
@@ -318,8 +327,9 @@ Reference budget: 4096 conservative token-estimate units (UTF-8 byte proxy); rec
   turn against the leftover budget. A row that cannot fit even with the whole
   index budget to itself settles its topic in a delta: the pointer, which names
   the goal, is delivered once and the topic stays quiet until its notes change
-  or a checkpoint re-offers it. A proposal that never reached the session
-  surface does not advance the snapshot.
+  or a checkpoint re-offers it. A topic that cannot be read is reported the same
+  way: once per state, keyed by the error text. A proposal that never reached the
+  session surface does not advance the snapshot.
 - Transient injection failures produce one degradation notice per failure
   episode, log `.pi-board/dsh-inject-error.txt` when possible, and retry with
   bounded backoff. A broken reference never takes a turn down.
