@@ -250,3 +250,36 @@ test('unpinned board topic exceeding initial group slice upgrades via unused sib
   assert.equal(first.board['mid-sized-open'], 18, 'topic upgrades from fallback to full row using unused sibling budget')
   assert.equal(buildDelta(f.root, first, { budgetTokens: 4096 }), null, 'subsequent delta converges to null')
 })
+
+test('oversized unpinned topics each get their full row over a few deltas, then deltas go quiet', (t) => {
+  const f = fixture(t)
+  // Long goals make rows of ~3.6 KB, ~3.0 KB and ~2.0 KB: none fits a delta's
+  // first Board slice next to the others, each fits once it is on its own.
+  for (const [id, size] of [['big-a', 3300], ['big-b', 2700], ['big-c', 1700]]) {
+    f.topic(id, [{ content: `NOTE_${id}` }], { goal: `G${id}_`.repeat(Math.ceil(size / 7)) })
+  }
+  let built = buildReference(f.root, { budgetTokens: 4096 })
+  let deltas = 0
+  while (deltas < 12) {
+    const delta = buildDelta(f.root, built, { budgetTokens: 4096 })
+    if (delta === null) break
+    built = delta
+    deltas += 1
+  }
+  assert.ok(deltas <= 4, `the backlog should be delivered in a handful of deltas (took ${deltas})`)
+  assert.equal(buildDelta(f.root, built, { budgetTokens: 4096 }), null, 'and then deltas go quiet')
+  for (const id of ['big-a', 'big-b', 'big-c']) assert.equal(built.board[id], 1, `${id} gets its full row`)
+})
+
+test('a row too large for any delta is pointed at once with its goal, then the topic goes quiet until it changes', (t) => {
+  const f = fixture(t)
+  f.topic('huge', [{ content: 'NOTE_huge' }], { goal: 'GOAL_MARKER_' + 'G'.repeat(9000) })
+  const first = buildReference(f.root, { budgetTokens: 4096 })
+  assert.match(first.text, /Board topic huge is open for GOAL_MARKER_/)
+  const second = buildDelta(f.root, first, { budgetTokens: 4096 })
+  assert.ok(second, 'the delta re-offers the row once')
+  assert.match(second.text, /Board topic huge is open for GOAL_MARKER_/, 'the pointer still names the goal')
+  assert.equal(buildDelta(f.root, second, { budgetTokens: 4096 }), null, 'then the topic goes quiet')
+  f.post('huge', { content: 'changed after all' })
+  assert.notEqual(buildDelta(f.root, second, { budgetTokens: 4096 }), null, 'a new note makes it fresh again')
+})
