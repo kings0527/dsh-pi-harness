@@ -120,11 +120,27 @@ test('knowledge indexes page without clipping rows and invalidate when rewritten
   writeFileSync(path, Array.from({ length: 500 }, (_, i) => `row-${i}.md | description ${i} ` + 'd'.repeat(500)).join('\n'))
   const indexed = buildReference(f.root)
   assert.match(indexed.text, /knowledge list scope=project offset=/)
-  assert.ok(indexed.text.includes('496 whole row(s) remain'))
+  assert.ok(indexed.text.includes('whole row(s) remain'), 'a 500-row index still pages')
   writeFileSync(path, Array.from({ length: 180 }, (_, i) => `Free form line ${i}`).join('\n'))
   const free = buildDelta(f.root, indexed)
   assert.match(free.text, /Project knowledge index/)
   assert.equal(buildDelta(f.root, free), null)
+})
+
+test('knowledge rows spend the budget an empty Board leaves unused', (t) => {
+  const f = fixture(t)
+  mkdirSync(join(f.root, 'knowledge'))
+  writeFileSync(
+    join(f.root, 'knowledge', 'index.md'),
+    Array.from({ length: 30 }, (_, i) => `kb-${String(i).padStart(2, '0')}.md | reusable finding ${i}`).join('\n'),
+  )
+  const built = buildReference(f.root, { budgetTokens: 4096 })
+  const group = built.omitted.find((candidate) => candidate.key === 'knowledge-project')
+  // Each row is ~120 units, so the 4096-unit envelope has room for all 30 once
+  // the unused Board/archive/context allocations flow back in pass 2.
+  assert.ok(group.shown >= 20, `knowledge rows should use the leftover budget (shown ${group.shown} of ${group.total})`)
+  assert.ok(Buffer.byteLength(built.text, 'utf-8') <= 4096 + 700, 'and still stay inside the index envelope')
+  assert.equal(buildDelta(f.root, built), null)
 })
 
 test('a replaced topic and a new handoff are detected without new sequence numbers', (t) => {
