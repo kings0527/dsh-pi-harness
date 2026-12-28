@@ -112,6 +112,17 @@ recognised as free-form and contributes one-line rows to the injected index.
 Root and nested `KNOWLEDGE.md` sources use `path="@scope/KNOWLEDGE.md"` and
 `path="@scope/<directory>/KNOWLEDGE.md"` respectively.
 
+The injected index lists bare `path: description` rows, and readers retype
+them: a guessed `.md`, a `knowledge/` prefix, a dropped folder. `read` resolves
+all three to the one index row they mean (a folder is only dropped when the
+bare name is unique) and prefixes the text with
+`knowledge read: "<asked>" resolved to index row "<path>"`, so the next read
+cites the canonical path. A name two rows share is refused with the candidates;
+a name that matches nothing reports the closest rows. Writers (`supersedes`,
+`retire`, `conflict`) accept only the first two normalisations and never guess
+between rows. A `|` inside a description is refused only when `index.md` is a
+markdown table, where it would shift the cells.
+
 ### `handoff`
 
 ```

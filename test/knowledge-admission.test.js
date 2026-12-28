@@ -469,9 +469,10 @@ test('a paged status listing keeps status in its next-page command', async (t) =
 test('a description with a pipe is refused, the orphan anchor holds, and an unchanged scope stays out of a delta', async (t) => {
   const f = fixture(t)
   const tool = toolFor(f.root)
-  await assert.rejects(add(tool, { path: 'a.md', description: 'left | right' }), /without "\|"$/)
-  assert.ok(!existsSync(entryPath(f, 'a.md')), 'nothing is written for a refused description')
-  await add(tool, { path: 'a.md', description: 'newer answer' })
+  await add(tool, { path: 'a.md', description: 'left | right' }, 'a pipe is fine in a plain list')
+  assert.match(readFileSync(indexPath(f), 'utf-8'), /^a\.md \| left \| right$/m)
+  await tool.execute({ action: 'retire', path: 'a.md' })
+  await add(tool, { path: 'a2.md', description: 'newer answer' })
   await tool.execute({ action: 'retire', path: 'a.md' })
   // Only the knowledge layer of another scope changes: the project scope, retired row and all, stays silent.
   const before = buildReference(f.root)
@@ -485,4 +486,53 @@ test('a description with a pipe is refused, the orphan anchor holds, and an unch
   writeFileSync(join(f.root, 'knowledge', 'dsh', 'KNOWLEDGE.md'), 'rules\n')
   writeFileSync(join(f.root, 'knowledge', 'KNOWLEDGE.md'), 'rules\n')
   assert.deepEqual(unindexedFiles(join(f.root, 'knowledge')), ['dsh/my-knowledge.md'])
+})
+
+// --- the overnight regression: readers retype bare index paths with ".md", a "knowledge/" prefix or no folder ---
+
+test('reads resolve the paths models retype from the compact index; writers accept only the safe normalisations', async (t) => {
+  const f = fixture(t)
+  mkdirSync(join(f.root, 'knowledge', 'recon'), { recursive: true })
+  // LineageM-style index: bare paths without extension, one under a folder.
+  writeFileSync(indexPath(f), 'host-inventory-126 | hosts\nrecon/registry-creds | creds\nloki-leaks | loki\n')
+  writeFileSync(join(f.root, 'knowledge', 'host-inventory-126'), 'HOSTS\n')
+  writeFileSync(join(f.root, 'knowledge', 'recon', 'registry-creds'), 'CREDS\n')
+  writeFileSync(join(f.root, 'knowledge', 'loki-leaks'), 'LOKI\n')
+  const tool = toolFor(f.root)
+  const read = async (path, scope = 'project') => (await tool.execute({ action: 'read', path, scope })).text
+  assert.equal(await read('host-inventory-126'), 'HOSTS\n', 'the exact row path reads as before')
+  assert.match(await read('host-inventory-126.md'), /^knowledge read: "host-inventory-126\.md" resolved to index row "host-inventory-126"\.\n\nHOSTS\n$/, 'a guessed extension')
+  assert.match(await read('knowledge/loki-leaks.md'), /resolved to index row "loki-leaks"\.\n\nLOKI\n$/, 'a guessed knowledge/ prefix')
+  assert.match(await read('registry-creds'), /resolved to index row "recon\/registry-creds"\.\n\nCREDS\n$/, 'a dropped folder, when the bare name is unique')
+  // Nothing matches: the error names the closest rows instead of a bare "not found".
+  await assert.rejects(read('host-inventory-999'), /Knowledge entry not found: host-inventory-999 \(closest index rows: host-inventory-126\)/)
+  // A folder-less name that two rows share is refused rather than guessed.
+  writeFileSync(indexPath(f), readFileSync(indexPath(f), 'utf-8') + 'other/registry-creds | twin\n')
+  mkdirSync(join(f.root, 'knowledge', 'other'))
+  writeFileSync(join(f.root, 'knowledge', 'other', 'registry-creds'), 'TWIN\n')
+  await assert.rejects(read('registry-creds.md'), /Knowledge entry not found: registry-creds\.md \(several index rows share that name: recon\/registry-creds, other\/registry-creds\)/)
+  assert.equal(await read('other/registry-creds'), 'TWIN\n')
+  // A twin in another folder does not block the row the full name means.
+  assert.match(await read('knowledge/recon/registry-creds.md'), /resolved to index row "recon\/registry-creds"\.\n\nCREDS\n$/)
+  // Writers take the same two safe normalisations, never a dropped folder.
+  const conflict = await tool.execute({ action: 'conflict', path: 'knowledge/loki-leaks.md', source: 's#1', content: 'twin' })
+  assert.match(conflict.text, /Appended a CONFLICT block to loki-leaks;/)
+  assert.match(readFileSync(join(f.root, 'knowledge', 'loki-leaks'), 'utf-8'), /## ⚠️ CONFLICT/)
+  const retired = await tool.execute({ action: 'retire', path: 'recon/registry-creds.md' })
+  assert.match(retired.text, /Retired "recon\/registry-creds" as \[ARCHIVED\]/)
+  await assert.rejects(tool.execute({ action: 'conflict', path: 'registry-creds', source: 's#1', content: 'x' }), /Knowledge entry not found: registry-creds/)
+  // Two rows that differ only by their extension are named, not guessed; the
+  // exact file still wins when it is on disk.
+  writeFileSync(indexPath(f), readFileSync(indexPath(f), 'utf-8') + 'loki-leaks.md | twin\n')
+  writeFileSync(join(f.root, 'knowledge', 'loki-leaks.md'), 'TWIN2\n')
+  assert.equal(await read('loki-leaks.md'), 'TWIN2\n')
+  await assert.rejects(read('loki-leaks.markdown'), /several index rows share that name: loki-leaks, loki-leaks\.md/)
+})
+
+test('a description with a pipe is refused only for a table-format index', async (t) => {
+  const f = fixture(t)
+  mkdirSync(join(f.root, 'knowledge'), { recursive: true })
+  writeFileSync(indexPath(f), '| Path | Description |\n|---|---|\n| a.md | one |\n')
+  writeFileSync(join(f.root, 'knowledge', 'a.md'), 'A\n')
+  await assert.rejects(add(toolFor(f.root), { path: 'b.md', description: 'left | right' }), /without "\|" in a table-format index/)
 })
