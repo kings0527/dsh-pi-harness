@@ -56,7 +56,11 @@ every kind and required for `verification`, `challenge` and `retraction`; a targ
 must already exist when you post, so a claim can point at the evidence it derives
 from (`claim.targets → evidence`), never the reverse. `close` is the only hard
 gate — it refuses without a convergence verdict, with unverified `material`
-claims, or with an open challenge to one of its material claims. The receipt names
+claims, or with an open challenge to one of its material claims. At close, a claim
+that loses all its explicit same-topic evidence/claim targets to retraction no
+longer counts as verified, including through chains of dependent claims. Restore
+the support, replace the claim, or accept it as unresolved. Claims without such
+targets retain the previous behavior. The receipt names
 what the convergence rests on: `basis=verified-claims`,
 `basis=accepted-unresolved-only` or `basis=evidence-only`. Only a verified
 convergence is followed by the plain "distill the durable conclusions" prompt; the
@@ -460,10 +464,9 @@ bun build core/dsh.ts --outfile /path/to/dsh-pi-harness/dist/core.js --format es
 node /path/to/dsh-pi-harness/scripts/prepare-core.mjs
 ```
 
-The second command applies the small, idempotent DSH root-resolver adapter.
-It refuses an unknown generated resolver layout so a rebuild cannot silently
-restore divergent read/write paths. The core's validation and archive rules
-remain pi's implementation; `npm test` covers the adapter and actual writes.
+The second command applies the DSH root resolver and the same-topic support
+check inside the core close gate, including its locked recheck. `npm test`
+covers the adapters and actual writes.
 
 ## Skills
 

@@ -50,6 +50,11 @@ test('core build patch is reproducible, idempotent and rejects unknown resolver 
   assert.equal(prepareCore(patched), patched)
   const actual = readFileSync(new URL('../dist/core.js', import.meta.url), 'utf-8')
   assert.equal(prepareCore(actual), actual)
+  const gate = 'function assessCloseReadiness(topicId) { const active = activeNotes(topicId, notes); }'
+  const rebuilt = prepareCore(`${source}\n${gate}`)
+  assert.match(rebuilt, /dshCloseNotes\(notes, topicId, activeNotes\(topicId, notes\)\)/)
+  assert.equal(prepareCore(rebuilt), rebuilt)
+  assert.throws(() => prepareCore(`${source}\n${gate.replace('activeNotes', 'changed')}`), /Unknown pi core close gate/)
   assert.throws(() => prepareCore('unknown'), /Unknown pi core/)
 })
 
@@ -114,6 +119,60 @@ test('close receipt names what the convergence rests on and only asks for eviden
   })
   const accepted = await tool.execute({ action: 'close', topic: 'accepted' }, exec)
   assert.match(accepted.text, /\[basis=accepted-unresolved-only: 0 verified material claims, 1 accepted/)
+})
+
+test('withdrawing the last support blocks a verified close, including under the archive lock', async (t) => {
+  const f = fixture(t)
+  const tool = boardTool({ getProjectRoot: () => f.root })
+  const topic = 'withdrawn'
+  const exec = { agent: { id: 'audit', session: {} } }
+  const ref = (seq) => ({ topic, seq })
+  const post = (kind, seqs, extra) => tool.execute({
+    action: 'post', topic, kind, content: kind, targets: seqs.map(ref), ...extra,
+  }, exec)
+  await tool.execute({ action: 'open', topic, goal: 'Check evidence' }, exec)
+  await post('evidence', [])
+  await post('claim', [1], { material: true })
+  await post('verification', [2])
+  await post('convergence', [], { verdict: 'passed' })
+  assert.equal(engine.assessCloseReadiness(f.root, topic).ready, true)
+  await post('retraction', [1])
+  assert.match((await tool.execute({ action: 'close', topic }, exec)).text, /Close blocked/)
+  assert.throws(() => engine.closeTopic(f.root, topic), /close blocked/)
+  assert.equal(engine.hasArchivedTopic(f.root, topic), false)
+  await post('convergence', [], { verdict: 'unknown', unresolved: [ref(2)] })
+  const receipt = await tool.execute({ action: 'close', topic }, exec)
+  assert.match(receipt.text, /basis=accepted-unresolved-only: 0 verified/)
+  assert.doesNotMatch(receipt.text, /distill the durable conclusions/)
+})
+
+test('claim chains keep alternative support and recover when a retraction is undone', async (t) => {
+  const f = fixture(t)
+  const topic = 'chain'
+  const actor = { id: 'audit' }
+  const post = (kind, seqs, extra) => engine.postNote(f.root, topic, {
+    actor, kind, content: kind, targets: seqs.map(seq => ({ topic, seq })), ...extra,
+  })
+  engine.openTopic(f.root, topic, 'Track evidence', { actor })
+  post('evidence', [])
+  post('evidence', [])
+  post('claim', [1, 2])
+  post('claim', [3], { material: true })
+  post('claim', [], { material: true })
+  post('verification', [4, 5])
+  post('convergence', [], { verdict: 'passed' })
+  post('retraction', [1])
+  assert.equal(engine.assessCloseReadiness(f.root, topic).ready, true)
+  post('retraction', [2])
+  assert.deepEqual(engine.assessCloseReadiness(f.root, topic).openMaterialClaims, [{ topic, seq: 4 }])
+  post('retraction', [9])
+  assert.equal(engine.assessCloseReadiness(f.root, topic).ready, true)
+  post('retraction', [2])
+  post('convergence', [], { verdict: 'partial', unresolved: [{ topic, seq: 4 }] })
+  const tool = boardTool({ getProjectRoot: () => f.root })
+  const receipt = await tool.execute({ action: 'close', topic }, { agent: actor })
+  assert.match(receipt.text, /1 verified material claim\(s\), 1 accepted as unresolved/)
+  assert.doesNotMatch(receipt.text, /distill the durable conclusions/)
 })
 
 test('a corrupted archive entry keeps its row in board list status=closed and stays out of status=open', async (t) => {

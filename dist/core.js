@@ -1,3 +1,4 @@
+import { closeNotes as dshCloseNotes } from '../lib/board.js';
 // DSH_ROOT_RESOLVER_PATCH v1
 import { knowledgeRoot as dshKnowledgeRoot } from '../lib/knowledge.js';
 // core/runtime/root.ts
@@ -793,7 +794,7 @@ function activeNotes(topicId, notes) {
 }
 function assessCloseReadiness(topicId) {
   const { topic, notes } = readActiveTopic(topicId);
-  const active = activeNotes(topicId, notes);
+  const active = dshCloseNotes(notes, topicId, activeNotes(topicId, notes));
   const convergence = [...active].reverse().find((note) => note.kind === "convergence" && note.actor);
   const materialClaims = active.filter((note) => note.kind === "claim" && note.material);
   const materialClaimKeys = new Set(materialClaims.map((note) => refKey(noteRef(topicId, note))));

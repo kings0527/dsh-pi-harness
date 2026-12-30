@@ -11,8 +11,20 @@ function sanitizeBuildPaths(source) {
   return source.replace(/^var __dirname = "[^"]*";$/gm, 'var __dirname = ".";')
 }
 
+// Adapt the gate itself so the recheck inside closeTopic's lock uses the same
+// verification targets as the tool receipt, including after a core rebuild.
+function prepareCloseGate(source) {
+  if (!source.includes('function assessCloseReadiness(')) return source
+  const helper = "import { closeNotes as dshCloseNotes } from '../lib/board.js';"
+  const original = 'const active = activeNotes(topicId, notes);'
+  const adapted = 'const active = dshCloseNotes(notes, topicId, activeNotes(topicId, notes));'
+  if (source.includes(helper) && source.includes(adapted)) return source
+  if (source.includes(helper) || source.split(original).length !== 2) throw new Error('Unknown pi core close gate; review the rebuilt bundle before using it')
+  return `${helper}\n${source.replace(original, adapted)}`
+}
+
 export function prepareCore(source) {
-  const cleaned = sanitizeBuildPaths(source)
+  const cleaned = prepareCloseGate(sanitizeBuildPaths(source))
   if (cleaned.includes(marker)) {
     if (!cleaned.includes(dependency) || !cleaned.includes('return dshKnowledgeRoot(dshRoot,')) throw new Error('Incomplete DSH knowledge-root patch')
     return cleaned
